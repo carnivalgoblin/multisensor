@@ -2,6 +2,20 @@
 
 Compact (`31.5 × 39.2 mm`) 2-layer KiCad 10 PCB and matching support-free 3D-printed enclosure (`37.6 × 17.2 × 49.9 mm`) for room presence, environment, and ambient light sensing.
 
+## PCB Preview
+
+| Front (`F.Cu`) | Back (`B.Cu`) |
+| :---: | :---: |
+| ![PCB Front](docs/images/pcb_front.png) | ![PCB Back](docs/images/pcb_back.png) |
+
+## 3D-Printed Enclosure
+
+![Enclosure Preview](docs/images/case_preview.png)
+
+## Schematic
+
+![Schematic](docs/images/schematic.svg)
+
 ## Hardware
 
 - **MCU (`U2`):** `ESP32-S3-MINI-1-N8` with antenna overhang past top PCB edge (`y = 104.8 mm`) and native USB (`IO19`/`IO20`)
