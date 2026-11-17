@@ -1,0 +1,17 @@
+# KiCad temporary, lock, and local history files
+.history/
+*.kicad_prl
+*.lck
+~*.lck
+*-backups/
+_autosave-*
+fp-info-cache
+
+# Blender backup files
+*.blend1
+*.blend2
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+__pycache__/
