@@ -1,0 +1,8 @@
+substitutions:
+  device_name: multisensor-wohnzimmer
+  friendly_name: "Multisensor Wohnzimmer"
+  led_brightness: "12%"
+  temp_offset: "0.0"
+
+packages:
+  base: !include common/esp32-multisensor-base.yaml
