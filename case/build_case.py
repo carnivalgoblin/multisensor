@@ -35,6 +35,7 @@ H2_X, H2_Z = kicad_to_x(120.85), kicad_to_z(141.50)   # (+5.10, 2.50)   Bottom-R
 J1_X = kicad_to_x(113.00)                             # -2.75           USB-C center
 U3_X, U3_Z = kicad_to_x(103.50), kicad_to_z(124.50)   # (-12.25, 19.50) BME680 (Left)
 U4_X, U4_Z = kicad_to_x(104.00), kicad_to_z(129.80)   # (-11.75, 14.20) BH1750 (Left)
+D2_X, D2_Z = kicad_to_x(102.50), kicad_to_z(108.90)   # (-13.25, 35.10) SK6812 RGBW LED (Top-Left)
 ANT_TOP_Z = kicad_to_z(100.45)                        # +43.55          Antenna Top
 
 # --- Rounded Box Parametric Dimensions (mm) ---
@@ -72,13 +73,13 @@ M2_HOLE_DEPTH = 3.90
 H1_BOSS_R = 2.90
 H2_BOSS_R = 2.75
 
-# Snap-Fit Clips (4 side hooks, clear of BME680 Z=[15.5..24.0])
-CLIP_Z_RANGES = [(4.5, 10.5), (33.0, 39.0)]
-CLIP_X_INNER = 15.70
-CLIP_WALL = 0.95
+# Snap-Fit Clips (4 reinforced side hooks, clear of BME680 Z=[15.5..24.0])
+CLIP_Z_RANGES = [(4.0, 11.0), (32.5, 39.5)]
+CLIP_X_INNER = 15.25
+CLIP_WALL = 1.40
 CLIP_X_OUTER = CLIP_X_INNER + CLIP_WALL               # 16.65
-CLIP_BARB_OUT = 0.50                                  # protrudes to 17.15 into pocket
-POCKET_X_END = 17.40
+CLIP_BARB_OUT = 0.40                                  # protrudes to 17.05 into pocket
+POCKET_X_END = 17.30
 
 
 # ==============================================================================
@@ -340,20 +341,24 @@ def check_manifold(obj):
     }
 
 
-def duplicate_to_print(src_obj, new_name, print_col, rotate_euler, display_xy=(0.0, 0.0)):
+def duplicate_to_print(src_obj, new_name, print_col, rotate_euler, display_xy=(0.0, 0.0), ref_transform=None):
     mesh_copy = src_obj.data.copy()
     obj = bpy.data.objects.new(new_name, mesh_copy)
     print_col.objects.link(obj)
     bm = bmesh.new()
     bm.from_mesh(obj.data)
-    rot_mat = Euler(rotate_euler, 'XYZ').to_matrix().to_4x4()
-    bm.transform(rot_mat)
-    xs = [v.co.x for v in bm.verts]
-    ys = [v.co.y for v in bm.verts]
-    zs = [v.co.z for v in bm.verts]
-    cx = 0.5 * (min(xs) + max(xs))
-    cy = 0.5 * (min(ys) + max(ys))
-    min_z = min(zs)
+    if ref_transform is None:
+        rot_mat = Euler(rotate_euler, 'XYZ').to_matrix().to_4x4()
+        bm.transform(rot_mat)
+        xs = [v.co.x for v in bm.verts]
+        ys = [v.co.y for v in bm.verts]
+        zs = [v.co.z for v in bm.verts]
+        cx = 0.5 * (min(xs) + max(xs))
+        cy = 0.5 * (min(ys) + max(ys))
+        min_z = min(zs)
+    else:
+        rot_mat, cx, cy, min_z = ref_transform
+        bm.transform(rot_mat)
     for v in bm.verts:
         v.co.x += -cx
         v.co.y += -cy
@@ -364,7 +369,28 @@ def duplicate_to_print(src_obj, new_name, print_col, rotate_euler, display_xy=(0
     obj.data.update()
     obj.location = (display_xy[0], display_xy[1], 0.0)
     bpy.context.view_layer.update()
-    return obj
+    return obj, (rot_mat, cx, cy, min_z)
+
+
+def make_revolved_y(cx, cz, profile_yr, name, col, mat=None, segs=36):
+    """Build a closed manifold solid of revolution along Y from [(y, r), ...] ordered monotonically."""
+    bm = bmesh.new()
+    rings = []
+    for (py, pr) in profile_yr:
+        ring = []
+        for i in range(segs):
+            a = 2.0 * math.pi * (i / segs)
+            ring.append(bm.verts.new((cx + pr * math.cos(a), py, cz + pr * math.sin(a))))
+        rings.append(ring)
+    bm.faces.new(list(reversed(rings[0])))
+    bm.faces.new(rings[-1])
+    for r_i in range(len(rings) - 1):
+        r0, r1 = rings[r_i], rings[r_i + 1]
+        for i in range(segs):
+            j = (i + 1) % segs
+            bm.faces.new([r0[i], r0[j], r1[j], r1[i]])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return link_obj(bm, name, col, mat)
 
 
 # ==============================================================================
@@ -480,7 +506,7 @@ def build_body(col_asm, col_tmp, mat_body):
 # Prints flat face-down (Y_LID_FRONT = -10.80) with ZERO supports!
 # ==============================================================================
 
-def build_lid(col_asm, col_tmp, mat_lid):
+def build_lid_base(col_asm, col_tmp, mat_lid, name="Deckel_Front"):
     cz_mid = 0.5 * (Z_BOT_OUT + Z_TOP_OUT)
     out_w = 2.0 * OUTER_HALF_W
     out_h = Z_TOP_OUT - Z_BOT_OUT
@@ -489,7 +515,7 @@ def build_lid(col_asm, col_tmp, mat_lid):
     lid = rounded_box_loft_y(
         0.0, cz_mid, out_w, out_h, OUTER_R_XZ,
         Y_LID_FRONT, Y_BODY_FRONT, r_fillet_min=EDGE_FILLET, r_fillet_max=0.0,
-        name="Deckel_Front", col=col_asm, mat=mat_lid, corner_segs=10
+        name=name, col=col_asm, mat=mat_lid, corner_segs=10
     )
 
     # Inner Registration Lip / Skirt (Y = -9.30 .. -7.80, 0.25 mm slip clearance inside cavity)
@@ -506,16 +532,17 @@ def build_lid(col_asm, col_tmp, mat_lid):
     ]:
         apply_bool(lid, sk, 'UNION')
 
-    # 4 Cantilever Snap-Fit Hooks matching the 45° pocket ramp (prints face-down with <=45° slopes!)
+    # 4 Reinforced Cantilever Snap-Fit Hooks with 45° root gusset (prints face-down with <=45° slopes!)
     for sx in (-1.0, +1.0):
         for idx, (z0, z1) in enumerate(CLIP_Z_RANGES):
             prof_xy = [
-                (sx * CLIP_X_INNER,                   Y_BODY_FRONT - 0.1),
+                (sx * (CLIP_X_INNER - 0.40),          Y_BODY_FRONT - 0.1),
                 (sx * CLIP_X_OUTER,                   Y_BODY_FRONT - 0.1),
                 (sx * CLIP_X_OUTER,                   -7.25),
                 (sx * (CLIP_X_OUTER + CLIP_BARB_OUT), -6.75),
                 (sx * (CLIP_X_OUTER + CLIP_BARB_OUT), -5.95),
                 (sx * CLIP_X_INNER,                   -5.05),
+                (sx * CLIP_X_INNER,                   -8.40),
             ]
             if sx > 0:
                 prof_xy = list(reversed(prof_xy))
@@ -561,6 +588,30 @@ def build_lid(col_asm, col_tmp, mat_lid):
     return lid
 
 
+def build_lid_variants(col_asm, col_tmp, mat_lid, mat_lightpipe):
+    # Variant 1: Single-color blind diffusor pocket (0.40 mm solid outer wall over D2)
+    lid_diff = build_lid_base(col_asm, col_tmp, mat_lid, name="Deckel_Diffusor")
+    cut_diff = make_cylinder_y(D2_X, D2_Z, Y_BODY_FRONT + 0.3, Y_LID_FRONT + 0.40, 1.80, "cut_d2_diffusor", col_tmp, segs=36)
+    apply_bool(lid_diff, cut_diff, 'DIFFERENCE')
+
+    # Variant 2: Multimaterial AMS shell + flush transparent lightpipe (prints face-down, zero supports!)
+    lid_ams = build_lid_base(col_asm, col_tmp, mat_lid, name="Deckel_AMS_Shell")
+    cut_lp = make_revolved_y(
+        D2_X, D2_Z,
+        [(Y_LID_FRONT - 0.30, 1.50), (-9.80, 1.50), (-9.50, 1.80), (-2.40, 1.80)],
+        "cut_d2_ams_hole", col_tmp, segs=36
+    )
+    apply_bool(lid_ams, cut_lp, 'DIFFERENCE')
+
+    lightpipe = make_revolved_y(
+        D2_X, D2_Z,
+        [(Y_LID_FRONT, 1.50), (-9.80, 1.50), (-9.50, 1.80), (-2.50, 1.80)],
+        "Deckel_AMS_Lightpipe", col_asm, mat=mat_lightpipe, segs=36
+    )
+
+    return lid_diff, lid_ams, lightpipe
+
+
 # ==============================================================================
 # Build 3: Exact Reference PCB + Components Assembly (Visual Verification Only)
 # Front faces -Y, Back faces +Y (matches KiCad F.Cu front view!)
@@ -593,7 +644,8 @@ def build_reference_pcb(col_ref):
     make_box(kicad_to_x(102.95), kicad_to_x(106.05), -1.60, 0.0, kicad_to_z(135.80), kicad_to_z(133.20), "REF_SW1_RESET", col_ref, mat_ic)
     make_box(kicad_to_x(119.35), kicad_to_x(122.45), -1.60, 0.0, kicad_to_z(135.80), kicad_to_z(133.20), "REF_SW2_BOOT", col_ref, mat_ic)
     make_box(kicad_to_x(123.2), kicad_to_x(123.8), -0.50, 0.0, kicad_to_z(130.0), kicad_to_z(129.0), "REF_D1_LED", col_ref, mat_gold)
-    make_box(kicad_to_x(102.2), kicad_to_x(102.8), -0.50, 0.0, kicad_to_z(108.5), kicad_to_z(107.5), "REF_D2_LED", col_ref, mat_gold)
+    make_box(kicad_to_x(100.75), kicad_to_x(104.25), -1.90, 0.0, kicad_to_z(110.75), kicad_to_z(107.05), "REF_D2_SK6812_RGBW", col_ref, mat_gold)
+    make_box(kicad_to_x(127.30), kicad_to_x(128.70), -1.00, 0.0, kicad_to_z(123.30), kicad_to_z(120.70), "REF_D3_1N4148WS", col_ref, mat_ic)
 
     j2_cx = kicad_to_x(127.10)  # +11.35 (RIGHT!)
     j2_cz = kicad_to_z(138.50)  # +5.50  (BOTTOM!)
@@ -615,22 +667,33 @@ col_tmp   = get_or_create_collection("_tmp")
 
 mat_body = make_material("Mat_PETG_Anthracite", (0.12, 0.13, 0.15, 1.0), roughness=0.38)
 mat_lid  = make_material("Mat_PETG_Slate",      (0.24, 0.26, 0.30, 1.0), roughness=0.35)
+mat_lp   = make_material("Mat_Lightpipe_Clear", (0.85, 0.95, 1.00, 1.0), roughness=0.15)
 
 body = build_body(col_asm, col_tmp, mat_body)
-lid  = build_lid(col_asm, col_tmp, mat_lid)
+lid_diff, lid_ams, lightpipe = build_lid_variants(col_asm, col_tmp, mat_lid, mat_lp)
+# Hide AMS assembly copies in 3D view so they don't z-fight with Deckel_Diffusor in assembly view
+lid_ams.hide_set(True)
+lightpipe.hide_set(True)
 build_reference_pcb(col_ref)
 bpy.data.collections.remove(col_tmp)
 
 # Print-Bed Orientation (zero supports, ZERO mirroring!):
 # Body: rotate X=-90° -> flat back (Y=+6.40) at Z=0, Antenne (+Z) at +Y (TOP), BME680 (-X) at LEFT!
 # Lid : rotate X=+90° -> flat front face (Y=-10.80) at Z=0, inside features face UP!
-body_print = duplicate_to_print(body, "Gehaeuse_Korpus_PRINT", col_print, (-math.pi * 0.5, 0.0, 0.0), display_xy=(50.0, 0.0))
-lid_print  = duplicate_to_print(lid,  "Deckel_Front_PRINT",    col_print, (+math.pi * 0.5, 0.0, 0.0), display_xy=(98.0, 0.0))
-body_print.data.materials.clear(); body_print.data.materials.append(mat_body)
-lid_print.data.materials.clear();  lid_print.data.materials.append(mat_lid)
+body_print, _ = duplicate_to_print(body, "Gehaeuse_Korpus_PRINT", col_print, (-math.pi * 0.5, 0.0, 0.0), display_xy=(50.0, 0.0))
+lid_diff_print, _ = duplicate_to_print(lid_diff, "Deckel_Diffusor_PRINT", col_print, (+math.pi * 0.5, 0.0, 0.0), display_xy=(98.0, 0.0))
+lid_ams_print, ams_tf = duplicate_to_print(lid_ams, "Deckel_AMS_Shell_PRINT", col_print, (+math.pi * 0.5, 0.0, 0.0), display_xy=(146.0, 0.0))
+lightpipe_print, _ = duplicate_to_print(lightpipe, "Deckel_AMS_Lightpipe_PRINT", col_print, (+math.pi * 0.5, 0.0, 0.0), display_xy=(146.0, 0.0), ref_transform=ams_tf)
 
-audit_body = check_manifold(body_print)
-audit_lid  = check_manifold(lid_print)
+body_print.data.materials.clear();      body_print.data.materials.append(mat_body)
+lid_diff_print.data.materials.clear();  lid_diff_print.data.materials.append(mat_lid)
+lid_ams_print.data.materials.clear();   lid_ams_print.data.materials.append(mat_lid)
+lightpipe_print.data.materials.clear(); lightpipe_print.data.materials.append(mat_lp)
+
+audit_body      = check_manifold(body_print)
+audit_lid_diff  = check_manifold(lid_diff_print)
+audit_lid_ams   = check_manifold(lid_ams_print)
+audit_lightpipe = check_manifold(lightpipe_print)
 
 def true_intersect_volume(obj_a, obj_b):
     m_a = obj_a.data.copy()
@@ -652,22 +715,32 @@ def true_intersect_volume(obj_a, obj_b):
     bpy.data.meshes.remove(m_a)
     return round(vol, 4)
 
-vol_checks = {"body_vs_lid": true_intersect_volume(body, lid)}
+vol_checks = {
+    "body_vs_lid_diffusor": true_intersect_volume(body, lid_diff),
+    "body_vs_lid_ams": true_intersect_volume(body, lid_ams),
+    "ams_shell_vs_lightpipe": true_intersect_volume(lid_ams, lightpipe),
+    "body_vs_lightpipe": true_intersect_volume(body, lightpipe),
+}
 for ref_obj in col_ref.objects:
-    vb = true_intersect_volume(ref_obj, body)
-    vl = true_intersect_volume(ref_obj, lid)
-    if vb > 0 or vl > 0:
-        vol_checks[ref_obj.name] = {"vs_body": vb, "vs_lid": vl}
+    vb  = true_intersect_volume(ref_obj, body)
+    vld = true_intersect_volume(ref_obj, lid_diff)
+    vla = true_intersect_volume(ref_obj, lid_ams)
+    vlp = true_intersect_volume(ref_obj, lightpipe)
+    if vb > 0 or vld > 0 or vla > 0 or vlp > 0:
+        vol_checks[ref_obj.name] = {"vs_body": vb, "vs_lid_diff": vld, "vs_lid_ams": vla, "vs_lightpipe": vlp}
 
 os.makedirs(EXPORT_DIR, exist_ok=True)
-stl_body_path = os.path.join(EXPORT_DIR, "esp32_multisensor_korpus.stl")
-stl_lid_path  = os.path.join(EXPORT_DIR, "esp32_multisensor_deckel.stl")
-blend_path    = os.path.join(EXPORT_DIR, "esp32-multisensor_case.blend")
+stl_body_path      = os.path.join(EXPORT_DIR, "esp32_multisensor_korpus.stl")
+stl_diff_path      = os.path.join(EXPORT_DIR, "esp32_multisensor_deckel_diffusor.stl")
+stl_ams_shell_path = os.path.join(EXPORT_DIR, "esp32_multisensor_deckel_ams_shell.stl")
+stl_ams_lp_path    = os.path.join(EXPORT_DIR, "esp32_multisensor_deckel_ams_lightpipe.stl")
+blend_path         = os.path.join(EXPORT_DIR, "esp32-multisensor_case.blend")
 
-def export_single_stl(obj, path):
+def export_single_stl(obj, path, zero_origin=True):
     saved_loc = tuple(obj.location)
-    obj.location = (0.0, 0.0, 0.0)
-    bpy.context.view_layer.update()
+    if zero_origin:
+        obj.location = (0.0, 0.0, 0.0)
+        bpy.context.view_layer.update()
     bpy.ops.object.select_all(action='DESELECT')
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj
@@ -683,15 +756,21 @@ def export_single_stl(obj, path):
     obj.location = saved_loc
     bpy.context.view_layer.update()
 
-export_single_stl(body_print, stl_body_path)
-export_single_stl(lid_print,  stl_lid_path)
+export_single_stl(body_print,      stl_body_path)
+export_single_stl(lid_diff_print,  stl_diff_path)
+export_single_stl(lid_ams_print,   stl_ams_shell_path)
+export_single_stl(lightpipe_print, stl_ams_lp_path)
 bpy.ops.wm.save_as_mainfile(filepath=blend_path)
 
 result = {
     "audit_body": audit_body,
-    "audit_lid": audit_lid,
+    "audit_lid_diffusor": audit_lid_diff,
+    "audit_lid_ams_shell": audit_lid_ams,
+    "audit_lightpipe": audit_lightpipe,
     "true_volume_intersections_mm3": vol_checks,
     "stl_body": stl_body_path,
-    "stl_lid": stl_lid_path,
+    "stl_deckel_diffusor": stl_diff_path,
+    "stl_deckel_ams_shell": stl_ams_shell_path,
+    "stl_deckel_ams_lightpipe": stl_ams_lp_path,
     "blend_file": blend_path,
 }
