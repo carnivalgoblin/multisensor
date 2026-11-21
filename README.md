@@ -12,6 +12,8 @@ Compact (`31.5 × 39.2 mm`) 2-layer KiCad 10 PCB and matching support-free 3D-pr
 
 ![Enclosure Preview](docs/images/case_preview.png)
 
+*Left to right: assembled enclosure with AMS lightpipe, main body (`korpus`), single-color diffusor lid (`deckel_diffusor`), and AMS multimaterial lid with flush lightpipe (`deckel_ams_shell` + `deckel_ams_lightpipe`).*
+
 ## Schematic
 
 ![Schematic](docs/images/schematic.svg)
